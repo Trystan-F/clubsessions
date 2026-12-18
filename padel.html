@@ -315,6 +315,27 @@
     .lb-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
     .lb-table th, .lb-table td { padding: 6px 8px; text-align: center; border-bottom: 1px solid #eee; white-space: nowrap; }
     .lb-table th:nth-child(2), .lb-table td:nth-child(2) { text-align: left; width: 100%; }
+
+    /* round tools: regenerate, swap partners, manual-builder helpers */
+    .round-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .regen-btn {
+      background: rgba(255,255,255,0.15); color: white;
+      border: 1.5px solid rgba(255,255,255,0.6); border-radius: 8px;
+      padding: 4px 10px; font-size: 0.78rem; font-weight: 600; letter-spacing: normal;
+      cursor: pointer; font-family: inherit; white-space: nowrap;
+    }
+    .regen-btn:hover { background: rgba(255,255,255,0.28); }
+    .court-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .court-head .court-label { margin-bottom: 0; }
+    .swap-btn {
+      background: white; color: #1a52a8; border: 1.5px solid #1a52a8; border-radius: 8px;
+      padding: 5px 10px; min-height: 32px; font-size: 0.76rem; font-weight: 600;
+      cursor: pointer; font-family: inherit; white-space: nowrap;
+    }
+    .swap-btn:hover { background: #f0f4ff; }
+    .manual-hint { font-size: 0.8rem; color: #666; margin: 0 0 10px; }
+    .manual-tools { display: flex; gap: 8px; margin: 0 0 12px; flex-wrap: wrap; }
+    .manual-tools .btn-outline { padding: 6px 12px; font-size: 0.8rem; }
   </style>
 </head>
 <body>
@@ -392,6 +413,11 @@
     <div id="manual-builder" style="display:none">
       <div class="card">
         <div class="card-title">Build Round 1 — Choose your matchups</div>
+        <p class="manual-hint">Pre-filled in the order of your player list (1–4 on Court 1, 5–8 on Court 2 …). Change any slot as needed.</p>
+        <div class="manual-tools">
+          <button class="btn-outline" onclick="prefillManualBuilder()">↺ List order</button>
+          <button class="btn-outline" onclick="clearManualBuilder()">Clear</button>
+        </div>
         <div id="manual-courts"></div>
         <div id="manual-sit-out"></div>
         <div id="manual-err" style="display:none" class="alert-err"></div>

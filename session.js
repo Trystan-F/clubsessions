@@ -345,6 +345,24 @@ function buildManualCourts() {
   container.querySelectorAll('select').forEach(sel => {
     sel.addEventListener('change', refreshManualSitOut);
   });
+  prefillManualBuilder();
+}
+
+// Fills the courts in the order people were written in the list: players 1-4 on Court 1 (1&2 v 3&4),
+// 5-8 on Court 2 and so on (in fixed-pairs mode, pairs 1-2 on Court 1, 3-4 on Court 2 ...).
+// Anyone left over lands in the unassigned / sit-out area. Every slot stays editable.
+function prefillManualBuilder() {
+  const order = fixedMode
+    ? pairs.map((_, k) => k).filter(k => pairs[k].every(id => players[id].active !== false))
+    : getActiveIds();
+  Array.from(document.querySelectorAll('#manual-courts select')).forEach((sel, i) => {
+    sel.value = i < order.length ? String(order[i]) : '';
+  });
+  refreshManualSitOut();
+}
+
+function clearManualBuilder() {
+  Array.from(document.querySelectorAll('#manual-courts select')).forEach(sel => { sel.value = ''; });
   refreshManualSitOut();
 }
 
@@ -434,7 +452,7 @@ function confirmManualRound() {
 
   const round = { number: 1, courts: courtsArr, sitOuts: sitIds, scores: courtsArr.map(() => [null, null]) };
   rounds.push(round);
-  renderRound(round);
+  reRenderAllRounds();
   document.getElementById('manual-builder').style.display = 'none';
   document.getElementById('round-actions').style.display  = 'block';
   updateRoundActions();
@@ -580,6 +598,14 @@ function saveEditPlayers() {
 }
 
 // ── Algorithm ─────────────────────────────────────────────────
+//
+// Each round is chosen in three coupled steps that are optimised together:
+//   1. Sit-outs   – fair rotation first: whoever has played most sits next, and nobody sits twice in
+//                   a row unless unavoidable. Only players tied at the cut line are left to the optimiser.
+//   2. Partners   – never partner someone you've already partnered (hard-weighted; only breaks when the
+//                   history makes a fresh pairing impossible).
+//   3. Courts     – group the pairs into foursomes so players meet as few already-met players as possible,
+//                   with the gender-mix preference as a soft weight.
 
 function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
@@ -589,64 +615,40 @@ function shuffle(arr) {
   return arr;
 }
 
-// Players who were all 4 together in some past round and are still all active now —
-// keeping any of them playing guarantees at least one repeat pairing among them.
-function intactClusterMembers(activeIds) {
-  const activeSet = new Set(activeIds);
-  const members = new Set();
-  rounds.forEach(round => {
-    round.courts.forEach(([pA, pB]) => {
-      const four = [...pA, ...pB];
-      if (four.every(id => activeSet.has(id))) four.forEach(id => members.add(id));
-    });
-  });
-  return members;
-}
-
-function selectSitOuts(activeIds, numSit) {
-  if (numSit <= 0) return [];
-  const lastSitOut = rounds.length > 0
-    ? new Set(rounds[rounds.length - 1].sitOuts)
-    : new Set();
-  const clusterMembers = intactClusterMembers(activeIds);
-  const order = [...activeIds];
-  order.sort((a, b) => {
-    const aScore = sitOutCnt[a] + (lastSitOut.has(a) ? 1000 : 0) - (clusterMembers.has(a) ? 0.5 : 0);
-    const bScore = sitOutCnt[b] + (lastSitOut.has(b) ? 1000 : 0) - (clusterMembers.has(b) ? 0.5 : 0);
-    const d = aScore - bScore;
-    return d !== 0 ? d : (Math.random() < 0.5 ? -1 : 1);
-  });
-  return order.slice(0, numSit);
-}
-
 const sq = n => n * n;
 
-// Any prior meeting (as partners or opponents) counts, and outranks the gender penalty (1000);
-// partnering the same person again costs extra on top.
+// Any prior meeting (as partners or opponents) counts and outranks the gender penalty (1000);
+// partnering the same person again is effectively forbidden: it outweighs every other term combined.
+const REPEAT_MEET_W    = 1500;
+const REPEAT_PARTNER_W = 1000000;
+const GENDER_W         = 1000;     // 3-1 split, or men's team vs women's team
+const SAME_SEX_W       = 250;      // MM v MM / WW v WW: fine, but mixed v mixed is preferred
+const LAST_CLUSTER_W   = 500;
+
 function splitRepeatScore(a, b, c, d) {
   const met = (x, y) => partnerCnt[x][y] + opponentCnt[x][y];
-  return 1500 * (sq(met(a, b)) + sq(met(c, d)) + sq(met(a, c)) +
-                 sq(met(a, d)) + sq(met(b, c)) + sq(met(b, d))) +
-         3500 * (sq(partnerCnt[a][b]) + sq(partnerCnt[c][d]));
+  return REPEAT_MEET_W * (sq(met(a, b)) + sq(met(c, d)) + sq(met(a, c)) +
+                          sq(met(a, d)) + sq(met(b, c)) + sq(met(b, d))) +
+         REPEAT_PARTNER_W * (sq(partnerCnt[a][b]) + sq(partnerCnt[c][d]));
 }
 
 function lastCourtClusterScore(four) {
-  const counts = {};
-  for (const id of four) {
-    const c = lastRoundCourtMap[id];
-    if (c !== undefined) counts[c] = (counts[c] || 0) + 1;
+  const c = four.map(id => lastRoundCourtMap[id]);
+  for (let i = 0; i < 4; i++) {
+    if (c[i] === undefined) continue;
+    let same = 0;
+    for (let j = 0; j < 4; j++) if (c[j] === c[i]) same++;
+    if (same >= 3) return LAST_CLUSTER_W;   // 3 or 4 of them shared a court last round
   }
-  let score = 0;
-  for (const n of Object.values(counts)) if (n >= 3) score += 500;
-  return score;
+  return 0;
 }
 
 function splitGenderScore(a, b, c, d) {
   const teamAMixed = players[a].gender !== players[b].gender;
   const teamBMixed = players[c].gender !== players[d].gender;
   if (teamAMixed && teamBMixed) return 0;                                             // mixed pair vs mixed pair
-  if (!teamAMixed && !teamBMixed && players[a].gender === players[c].gender) return 0; // all one gender
-  return 1000;                                                                        // 3-1 split, or men-team vs women-team
+  if (!teamAMixed && !teamBMixed && players[a].gender === players[c].gender) return SAME_SEX_W; // all one gender
+  return GENDER_W;                                                                    // 3-1 split, or men-team vs women-team
 }
 
 function bestFoursomeSplit(four) {
@@ -665,40 +667,23 @@ function scoreFoursome(four) {
   return { court, score: score + lastCourtClusterScore(four) };
 }
 
+// Allocation-free equivalent of scoreFoursome(four).score – this is the optimiser's inner loop.
 function foursomeScore(four) {
-  return scoreFoursome(four).score;
-}
-
-// Simulated annealing over player swaps between foursomes; keeps the lowest-scoring grouping seen.
-function generateCourts(activeIds, iters = 4000, assign = true) {
-  const pool  = shuffle([...activeIds]);
-  const fours = [];
-  for (let i = 0; i < pool.length; i += 4) fours.push(pool.slice(i, i + 4));
-  const nf  = fours.length;
-  const sc  = fours.map(foursomeScore);
-  let cur   = sc.reduce((a, b) => a + b, 0);
-  let best  = fours.map(f => [...f]), bestTotal = cur;
-
-  for (let it = 0; it < iters && nf > 1 && bestTotal > 0; it++) {
-    const temp = 1500 * (1 - it / iters) + 1;
-    const i  = Math.floor(Math.random() * nf);
-    let j    = Math.floor(Math.random() * (nf - 1));
-    if (j >= i) j++;
-    const pi = Math.floor(Math.random() * 4), pj = Math.floor(Math.random() * 4);
-
-    [fours[i][pi], fours[j][pj]] = [fours[j][pj], fours[i][pi]];
-    const ni = foursomeScore(fours[i]), nj = foursomeScore(fours[j]);
-    const delta = ni + nj - sc[i] - sc[j];
-    if (delta <= 0 || Math.random() < Math.exp(-delta / temp)) {
-      sc[i] = ni; sc[j] = nj; cur += delta;
-      if (cur < bestTotal) { bestTotal = cur; best = fours.map(f => [...f]); }
-    } else {
-      [fours[i][pi], fours[j][pj]] = [fours[j][pj], fours[i][pi]];
-    }
-  }
-
-  const courts = best.map(f => scoreFoursome(f).court);
-  return assign ? assignCourts(courts) : courts;
+  const a = four[0], b = four[1], c = four[2], d = four[3];
+  const pa = partnerCnt[a], pb = partnerCnt[b], pc = partnerCnt[c];
+  const oa = opponentCnt[a], ob = opponentCnt[b], oc = opponentCnt[c];
+  const mab = pa[b] + oa[b], mac = pa[c] + oa[c], mad = pa[d] + oa[d];
+  const mbc = pb[c] + ob[c], mbd = pb[d] + ob[d], mcd = pc[d] + oc[d];
+  const meets = REPEAT_MEET_W * (mab * mab + mac * mac + mad * mad + mbc * mbc + mbd * mbd + mcd * mcd);
+  const ga = players[a].gender, gb = players[b].gender, gc = players[c].gender, gd = players[d].gender;
+  const gender = (x, y, z, w) => {                 // same rule as splitGenderScore
+    const xm = x !== y, zm = z !== w;
+    return xm && zm ? 0 : (!xm && !zm && x === z ? SAME_SEX_W : GENDER_W);
+  };
+  const s1 = REPEAT_PARTNER_W * (pa[b] * pa[b] + pc[d] * pc[d]) + gender(ga, gb, gc, gd);   // ab | cd
+  const s2 = REPEAT_PARTNER_W * (pa[c] * pa[c] + pb[d] * pb[d]) + gender(ga, gc, gb, gd);   // ac | bd
+  const s3 = REPEAT_PARTNER_W * (pa[d] * pa[d] + pb[c] * pb[c]) + gender(ga, gd, gb, gc);   // ad | bc
+  return meets + Math.min(s1, s2, s3) + lastCourtClusterScore(four);
 }
 
 function courtsScore(courts) {
@@ -719,6 +704,139 @@ function applyRoundCounts(sitIds, courtsArr) {
   });
 }
 
+// The counters are pure functions of the rounds, so after any edit (swap, regenerate) they are rebuilt from
+// scratch rather than patched – nothing can drift or be double counted.
+function rebuildHistory() {
+  const n = players.length;
+  sitOutCnt   = new Array(n).fill(0);
+  partnerCnt  = Array.from({ length: n }, () => new Array(n).fill(0));
+  opponentCnt = Array.from({ length: n }, () => new Array(n).fill(0));
+  rounds.forEach(r => applyRoundCounts(r.sitOuts, r.courts));
+}
+
+// What a round "looks like", for Regenerate: its partnerships, its matches, and a key for exact equality.
+function layoutSignature(courts, sitIds) {
+  const pk = ([x, y]) => (x < y ? x + '-' + y : y + '-' + x);
+  const partners = new Set(), matches = new Set();
+  courts.forEach(([pA, pB]) => {
+    const a = pk(pA), b = pk(pB);
+    partners.add(a); partners.add(b);
+    matches.add(a < b ? a + '|' + b : b + '|' + a);
+  });
+  const key = [...matches].sort().join(';') + '#' + [...sitIds].sort((x, y) => x - y).join(',');
+  return { partners, matches, key };
+}
+
+// How many partnerships / matches a candidate shares with the round being replaced.
+function layoutOverlap(sig, avoid) {
+  let n = 0;
+  sig.partners.forEach(p => { if (avoid.partners.has(p)) n++; });
+  sig.matches.forEach(m => { if (avoid.matches.has(m)) n++; });
+  return n;
+}
+
+// Fair sit-out rotation. Whoever has played the most rounds sits next (so a late joiner, who has played
+// none, is never benched first), and last round's sit-outs go to the back of the queue. Players strictly
+// ahead of the cut line must sit; those tied exactly at it are "free" – the optimiser picks which
+// `need` of them sit, so fairness is never traded away but the pairing still gets a choice.
+function sitOutTiers(activeIds, numSit) {
+  if (numSit <= 0) return { forced: [], free: [], need: 0, mustPlay: [...activeIds] };
+  const played = new Array(players.length).fill(0);
+  rounds.forEach(r => r.courts.forEach(([pA, pB]) => { [...pA, ...pB].forEach(id => { played[id]++; }); }));
+  const lastSit = rounds.length > 0 ? new Set(rounds[rounds.length - 1].sitOuts) : new Set();
+  const key = id => played[id] * 2 + (lastSit.has(id) ? 0 : 1);   // higher key sits first
+  const order = [...activeIds].sort((a, b) => key(b) - key(a));
+  const cut   = key(order[numSit - 1]);
+  const forced   = order.filter(id => key(id) > cut);
+  const free     = order.filter(id => key(id) === cut);
+  const mustPlay = order.filter(id => key(id) < cut);
+  return { forced, free, need: numSit - forced.length, mustPlay };
+}
+
+// Randomised-restart simulated annealing over swaps (court slot <-> court slot, court slot <-> bench),
+// each restart finished with a steepest-descent pass so it always ends in a true local optimum.
+// `fours` holds the players on court (each foursome later takes its best split into pairs);
+// `bench` holds the free-tier players currently sitting out.
+function optimiseRound(mustPlay, free, need, restarts = 12, iters = 1500, stopAtZero = false) {
+  const freeSet = new Set(free);
+  const nf      = Math.floor((mustPlay.length + free.length - need) / 4);
+  const results = [];
+  let bestTotal = Infinity;
+
+  for (let rs = 0; rs < restarts && !(stopAtZero && bestTotal === 0); rs++) {
+    const pool  = shuffle([...free]);
+    const bench = pool.slice(0, need);
+    const flat  = shuffle([...mustPlay, ...pool.slice(need)]);
+    const fours = [];
+    for (let i = 0; i < nf; i++) fours.push(flat.slice(i * 4, i * 4 + 4));
+    const sc    = fours.map(foursomeScore);
+    let cur     = sc.reduce((a, b) => a + b, 0);
+    let rsBest  = fours.map(f => [...f]), rsBenchBest = [...bench], rsTotal = cur;
+
+    const trySwap = (i, pi, j, pj, temp) => {          // j === -1 means "swap with bench slot pj"
+      const x = fours[i][pi];
+      if (j < 0) {
+        const y = bench[pj];
+        fours[i][pi] = y;
+        const ni = foursomeScore(fours[i]);
+        const delta = ni - sc[i];
+        if (delta <= 0 || Math.random() < Math.exp(-delta / temp)) { sc[i] = ni; bench[pj] = x; cur += delta; return true; }
+        fours[i][pi] = x;
+        return false;
+      }
+      const y = fours[j][pj];
+      fours[i][pi] = y; fours[j][pj] = x;
+      const ni = foursomeScore(fours[i]), nj = foursomeScore(fours[j]);
+      const delta = ni + nj - sc[i] - sc[j];
+      if (delta <= 0 || Math.random() < Math.exp(-delta / temp)) { sc[i] = ni; sc[j] = nj; cur += delta; return true; }
+      fours[i][pi] = x; fours[j][pj] = y;
+      return false;
+    };
+    const snapshot = () => {
+      if (cur < rsTotal) { rsTotal = cur; rsBest = fours.map(f => [...f]); rsBenchBest = [...bench]; }
+    };
+
+    for (let it = 0; it < iters && rsTotal > 0; it++) {
+      const temp = 1500 * (1 - it / iters) + 20;
+      const i = Math.floor(Math.random() * nf), pi = Math.floor(Math.random() * 4);
+      if (need > 0 && Math.random() < 0.25) {
+        if (freeSet.has(fours[i][pi])) trySwap(i, pi, -1, Math.floor(Math.random() * need), temp);
+      } else if (nf > 1) {
+        let j = Math.floor(Math.random() * (nf - 1)); if (j >= i) j++;
+        trySwap(i, pi, j, Math.floor(Math.random() * 4), temp);
+      }
+      snapshot();
+    }
+
+    // steepest-descent polish from the best state this restart found
+    for (let i = 0; i < nf; i++) fours[i] = [...rsBest[i]];
+    bench.length = 0; rsBenchBest.forEach(b => bench.push(b));
+    sc.length = 0; fours.forEach(f => sc.push(foursomeScore(f))); cur = sc.reduce((a, b) => a + b, 0);
+    for (let improved = true, guard = 0; improved && guard < 50; guard++) {
+      improved = false;
+      for (let i = 0; i < nf; i++) for (let pi = 0; pi < 4; pi++) {
+        for (let j = i + 1; j < nf; j++) for (let pj = 0; pj < 4; pj++) {
+          const x = fours[i][pi], y = fours[j][pj];
+          fours[i][pi] = y; fours[j][pj] = x;
+          const ni = foursomeScore(fours[i]), nj = foursomeScore(fours[j]);
+          if (ni + nj < sc[i] + sc[j]) { cur += ni + nj - sc[i] - sc[j]; sc[i] = ni; sc[j] = nj; improved = true; }
+          else { fours[i][pi] = x; fours[j][pj] = y; }
+        }
+        if (freeSet.has(fours[i][pi])) for (let k = 0; k < need; k++) {
+          const x = fours[i][pi], y = bench[k];
+          fours[i][pi] = y;
+          const ni = foursomeScore(fours[i]);
+          if (ni < sc[i]) { cur += ni - sc[i]; sc[i] = ni; bench[k] = x; improved = true; }
+          else fours[i][pi] = x;
+        }
+      }
+    }
+    results.push({ fours: fours.map(f => [...f]), bench: [...bench], score: cur });
+    bestTotal = Math.min(bestTotal, cur);
+  }
+  return results.sort((a, b) => a.score - b.score);
+}
+
 // Temporarily swaps the global history so the real counts are untouched.
 function rolloutRounds(sitIds, courts, future) {
   const saved = { sitOutCnt, partnerCnt, opponentCnt, rounds, lastRoundCourtMap };
@@ -733,10 +851,11 @@ function rolloutRounds(sitIds, courts, future) {
     let total = 0;
     for (let f = 0; f < future; f++) {
       buildLastRoundCourtMap();
-      const ids    = getActiveIds();
-      const sit    = selectSitOuts(ids, ids.length - getEffectiveCourts() * 4);
-      const sitSet = new Set(sit);
-      const c      = generateCourts(ids.filter(i => !sitSet.has(i)), 800, false);
+      const ids   = getActiveIds();
+      const tiers = sitOutTiers(ids, ids.length - getEffectiveCourts() * 4);
+      const opt   = optimiseRound(tiers.mustPlay, tiers.free, tiers.need, ROLLOUT_RESTARTS, ROLLOUT_ITERS, true)[0];
+      const c     = opt.fours.map(f4 => scoreFoursome(f4).court);
+      const sit   = [...tiers.forced, ...opt.bench];
       total += courtsScore(c);
       applyRoundCounts(sit, c);
       rounds.push({ courts: c, sitOuts: sit });
@@ -747,28 +866,54 @@ function rolloutRounds(sitIds, courts, future) {
   }
 }
 
-// Greedy per-round choices can strand later rounds with forced repeats, so each candidate
-// round is also scored by how well random playouts of the next few rounds go.
-function planRound(effectiveCourts) {
+// Many different rounds are equally good right now, but they leave different futures: some strand
+// later rounds with forced repeats. So the best few candidates are each scored by how well
+// quick playouts of the next few rounds go.
+const LOOKAHEAD_CANDIDATES = 12;
+const LOOKAHEAD_ROUNDS     = 4;
+const LOOKAHEAD_ROLLS      = 3;
+const ROLLOUT_RESTARTS     = 1;
+const ROLLOUT_ITERS        = 800;
+
+const REGEN_OVERLAP_W = 250;   // per partnership/match reused when regenerating (below a repeat meeting, 1500)
+
+function planRound(effectiveCourts, avoid = null) {
   const activeIds = getActiveIds();
   const numSit    = activeIds.length - effectiveCourts * 4;
-  const future    = 4;
-  const rolls     = 3;
+  const tiers     = sitOutTiers(activeIds, numSit);
+  let cands       = optimiseRound(tiers.mustPlay, tiers.free, tiers.need, avoid ? 30 : 12);
+  // Still forced to repeat a partnership? Search much harder before accepting that it's genuinely impossible.
+  if (cands[0].score >= REPEAT_PARTNER_W) cands = optimiseRound(tiers.mustPlay, tiers.free, tiers.need, 80, 3000);
+
+  // Regenerating: drop candidates identical to the round being replaced and nudge away from reusing its
+  // partnerships/matches (only when nothing else exists do we fall back to the same line-up).
+  let pool = cands.map(c => {
+    const courts = c.fours.map(f => scoreFoursome(f).court);
+    const sitIds = [...tiers.forced, ...c.bench];
+    const sig    = avoid ? layoutSignature(courts, sitIds) : null;
+    return { ...c, courts, sitIds, sig, adj: c.score + (avoid ? REGEN_OVERLAP_W * layoutOverlap(sig, avoid) : 0) };
+  });
+  if (avoid) {
+    const fresh = pool.filter(c => c.sig.key !== avoid.key);
+    if (fresh.length) pool = fresh;
+  }
+  pool.sort((a, b) => a.adj - b.adj);
+  const floor = pool[0].adj;
 
   let best = null, bestScore = Infinity;
-  for (let t = 0; t < 10; t++) {
-    const sitIds = selectSitOuts(activeIds, numSit);
-    const sitSet = new Set(sitIds);
-    const courts = generateCourts(activeIds.filter(i => !sitSet.has(i)), 5000, false);
-    const now    = courtsScore(courts);
-    if (now * 2 > bestScore) continue;
-
-    let min = Infinity, sum = 0;
-    for (let k = 0; k < rolls; k++) {
-      const c = rolloutRounds(sitIds, courts, future);
-      min = Math.min(min, c); sum += c;
+  for (const cand of pool.slice(0, LOOKAHEAD_CANDIDATES)) {
+    if (cand.adj > floor + 3 * GENDER_W) break;
+    const courts = cand.courts;
+    const sitIds = cand.sitIds;
+    let score = cand.adj * 2;
+    if (LOOKAHEAD_ROUNDS > 0) {
+      let min = Infinity, sum = 0;
+      for (let k = 0; k < LOOKAHEAD_ROLLS; k++) {
+        const c = rolloutRounds(sitIds, courts, LOOKAHEAD_ROUNDS);
+        min = Math.min(min, c); sum += c;
+      }
+      score += min + 0.1 * (sum / LOOKAHEAD_ROLLS);
     }
-    const score = now * 2 + min + 0.1 * (sum / rolls);
     if (score < bestScore) { bestScore = score; best = { sitIds, courts }; }
   }
   return { sitIds: best.sitIds, courts: assignCourts(best.courts) };
@@ -828,10 +973,11 @@ function assignCourts(courts) {
 
 // The planner works on pair indices (0..n-1) with opp[i][j] = times pair i has faced pair j.
 
-// Fewest sit-outs sit first; last round's sit-outs go to the back.
-function pickSitPairs(n, numSit, sits, lastSit) {
+// Same fairness rule as individual mode: the pair that has played most sits next (so a late-joining pair
+// is never benched first), and last round's sit-outs go to the back of the queue.
+function pickSitPairs(n, numSit, played, lastSit) {
   if (numSit <= 0) return [];
-  const score = u => sits[u] + (lastSit.has(u) ? 1000 : 0);
+  const score = u => -2 * played[u] + (lastSit.has(u) ? 1 : 0);   // lowest score sits
   return shuffle([...Array(n).keys()]).sort((a, b) => score(a) - score(b)).slice(0, numSit);
 }
 
@@ -860,23 +1006,22 @@ function matchUnits(units, opp, tries) {
   return { matches: best, cost: bestCost };
 }
 
-function applyPlanRound(opp, sits, matches, sit) {
-  matches.forEach(([u, v]) => { opp[u][v]++; opp[v][u]++; });
-  sit.forEach(u => { sits[u]++; });
+function applyPlanRound(opp, played, matches) {
+  matches.forEach(([u, v]) => { opp[u][v]++; opp[v][u]++; played[u]++; played[v]++; });
 }
 
 // Plays out `future` more rounds greedily and returns the repeat matchups they accumulate.
-function rolloutCost(n, courts, opp, sits, lastSit, future) {
+function rolloutCost(n, courts, opp, played, lastSit, future) {
   opp  = opp.map(r => [...r]);
-  sits = [...sits];
+  played = [...played];
   let total = 0;
   for (let r = 0; r < future; r++) {
-    const sit     = pickSitPairs(n, n - courts * 2, sits, lastSit);
+    const sit     = pickSitPairs(n, n - courts * 2, played, lastSit);
     const sitSet  = new Set(sit);
     const playing = [...Array(n).keys()].filter(u => !sitSet.has(u));
     const { matches, cost } = matchUnits(playing, opp, 3);
     total += cost;
-    applyPlanRound(opp, sits, matches, sit);
+    applyPlanRound(opp, played, matches);
     lastSit = sitSet;
   }
   return total;
@@ -884,32 +1029,38 @@ function rolloutCost(n, courts, opp, sits, lastSit, future) {
 
 // Greedy round-by-round matching can strand the last rounds with forced repeats, so each
 // candidate round is scored by how well random playouts of the remaining rounds go.
-function planFixedRound(activePairs, courts) {
+function planFixedRound(activePairs, courts, avoid = null) {
   const n        = activePairs.length;
   const opp0     = activePairs.map(p => activePairs.map(q => opponentCnt[p[0]][q[0]]));
-  const sits0    = activePairs.map(p => sitOutCnt[p[0]]);   // partners always sit together
+  const played0    = activePairs.map(p => rounds.filter(r => r.courts.some(([pA, pB]) => pA.includes(p[0]) || pB.includes(p[0]))).length);   // games played; partners always play together
   const lastIds  = rounds.length > 0 ? new Set(rounds[rounds.length - 1].sitOuts) : new Set();
   const lastSit0 = new Set(activePairs.map((p, i) => i).filter(i => lastIds.has(activePairs[i][0])));
   const future   = Math.min(8, Math.max(0, n - rounds.length - 1));   // aim for one round-robin's worth
   const trials   = n <= 12 ? 60 : 15;
   const rolls    = n <= 12 ? 8 : 3;
 
-  let best = null, bestScore = Infinity;
-  for (let t = 0; t < trials; t++) {
-    const sit     = pickSitPairs(n, n - courts * 2, sits0, lastSit0);
+  let best = null, bestScore = Infinity, fallback = null;
+  for (let t = 0; t < (avoid ? trials * 2 : trials); t++) {
+    const sit     = pickSitPairs(n, n - courts * 2, played0, lastSit0);
     const sitSet  = new Set(sit);
     const playing = [...Array(n).keys()].filter(u => !sitSet.has(u));
     const { matches, cost } = matchUnits(playing, opp0, 6);
-    if (cost * 10 > bestScore) continue;
+    let pen = 0;
+    if (avoid) {   // regenerating: skip the identical line-up, lightly penalise re-using its matches
+      const sig = layoutSignature(matches.map(([u, v]) => [[...activePairs[u]], [...activePairs[v]]]), sit.flatMap(u => activePairs[u]));
+      if (sig.key === avoid.key) { if (!fallback) fallback = { matches, sit }; continue; }
+      pen = 4 * layoutOverlap(sig, avoid);
+    }
+    if (cost * 10 + pen > bestScore) continue;
 
-    let score = cost * 10;
+    let score = cost * 10 + pen;
     if (future > 0) {
       const opp  = opp0.map(r => [...r]);
-      const sits = [...sits0];
-      applyPlanRound(opp, sits, matches, sit);
+      const played = [...played0];
+      applyPlanRound(opp, played, matches);
       let min = Infinity, sum = 0;
       for (let k = 0; k < rolls; k++) {
-        const c = rolloutCost(n, courts, opp, sits, sitSet, future);
+        const c = rolloutCost(n, courts, opp, played, sitSet, future);
         min = Math.min(min, c); sum += c;
       }
       score += min + 0.1 * (sum / rolls);
@@ -917,23 +1068,24 @@ function planFixedRound(activePairs, courts) {
     if (score < bestScore) { bestScore = score; best = { matches, sit }; }
   }
 
+  if (!best) best = fallback;
   return {
     courts:   best.matches.map(([u, v]) => [[...activePairs[u]], [...activePairs[v]]]),
     sitPairs: best.sit.map(u => activePairs[u])
   };
 }
 
-function generateNextRound() {
+function generateNextRound(avoid = null) {
   const effectiveCourts = getEffectiveCourts();
   let sitIds, courtsArr;
 
   buildLastRoundCourtMap();
   if (fixedMode) {
-    const plan = planFixedRound(getActivePairs(), effectiveCourts);
+    const plan = planFixedRound(getActivePairs(), effectiveCourts, avoid);
     sitIds    = plan.sitPairs.flat();
     courtsArr = assignCourts(plan.courts);
   } else {
-    const plan = planRound(effectiveCourts);
+    const plan = planRound(effectiveCourts, avoid);
     sitIds    = plan.sitIds;
     courtsArr = plan.courts;
   }
@@ -942,8 +1094,47 @@ function generateNextRound() {
 
   const round = { number: rounds.length + 1, courts: courtsArr, sitOuts: sitIds, scores: courtsArr.map(() => [null, null]) };
   rounds.push(round);
-  renderRound(round);
+  reRenderAllRounds();
   updateRoundActions();
+  saveState();
+}
+
+// Only the latest round can be regenerated: nothing later depends on it, so discarding it and rebuilding
+// the history from the remaining rounds keeps every count, sit-out and score consistent.
+function hasScores(round, ci) {
+  const list = ci === undefined ? (round.scores || []) : [round.scores && round.scores[ci]];
+  return list.some(s => s && (s[0] != null || s[1] != null));
+}
+
+function regenerateLatestRound() {
+  if (rounds.length === 0) return;
+  const last = rounds[rounds.length - 1];
+  if (hasScores(last) && !confirm('Regenerating will discard the scores entered for this round. Continue?')) return;
+  const avoid = layoutSignature(last.courts, last.sitOuts);
+  rounds.pop();
+  rebuildHistory();
+  generateNextRound(avoid);
+}
+
+// Cycles one match through its three possible partnerships: (A+B v C+D) -> (A+C v B+D) -> (A+D v B+C).
+function nextPairing([pA, pB]) {
+  const [w, x, y, z] = [...pA, ...pB].sort((p, q) => p - q);
+  const options = [[[w, x], [y, z]], [[w, y], [x, z]], [[w, z], [x, y]]];
+  const wTeam   = pA.includes(w) ? pA : pB;
+  const partner = wTeam[0] === w ? wTeam[1] : wTeam[0];
+  const idx     = partner === x ? 0 : partner === y ? 1 : 2;
+  return options[(idx + 1) % 3];
+}
+
+function swapPartners(roundNumber, ci) {
+  if (fixedMode) return;   // pairs are fixed in this mode
+  const round = rounds.find(r => r.number === roundNumber);
+  if (!round || !round.courts[ci]) return;
+  if (hasScores(round, ci) && !confirm('Swapping partners will clear the score for this match. Continue?')) return;
+  round.courts[ci] = nextPairing(round.courts[ci]);
+  if (round.scores) round.scores[ci] = [null, null];
+  rebuildHistory();
+  reRenderAllRounds();
   saveState();
 }
 
@@ -954,30 +1145,44 @@ function chip(id) {
   return `<span class="player-chip ${p.gender === 'M' ? 'm' : 'f'}">${esc(p.name)}</span>`;
 }
 
-function badge(a, b) {
+// Meeting counts as they stood at the end of round `upTo`, so a round only warns about repeats that
+// had already happened by then (the global counters include every later round too).
+function historyThrough(upTo) {
+  const key = (x, y) => (x < y ? x + '-' + y : y + '-' + x);
+  const partner = {}, opp = {};
+  const bump = (m, x, y) => { m[key(x, y)] = (m[key(x, y)] || 0) + 1; };
+  rounds.filter(r => r.number <= upTo).forEach(r => r.courts.forEach(([[a1, a2], [b1, b2]]) => {
+    bump(partner, a1, a2); bump(partner, b1, b2);
+    [[a1, b1], [a1, b2], [a2, b1], [a2, b2]].forEach(([x, y]) => bump(opp, x, y));
+  }));
+  return { partner: (x, y) => partner[key(x, y)] || 0, opp: (x, y) => opp[key(x, y)] || 0 };
+}
+
+function badge(a, b, hist) {
   if (fixedMode)                              return '<span class="pair-badge badge-same">Fixed pair</span>';
-  if (partnerCnt[a][b] > 1)                   return '<span class="pair-badge badge-repeat">⚠ Repeat</span>';
+  if (hist.partner(a, b) > 1)                 return '<span class="pair-badge badge-repeat">⚠ Repeat</span>';
   if (players[a].gender !== players[b].gender) return '<span class="pair-badge badge-mixed">Mixed</span>';
   return '<span class="pair-badge badge-same">Same sex</span>';
 }
 
-function matchHasRepeat(pA, pB) {
+function matchHasRepeat(pA, pB, hist) {
   const [a1, a2] = pA, [b1, b2] = pB;
-  if (fixedMode) return opponentCnt[a1][b1] > 1;
+  if (fixedMode) return hist.opp(a1, b1) > 1;
   const ids = [a1, a2, b1, b2];
   for (let i = 0; i < ids.length; i++) {
     for (let j = i + 1; j < ids.length; j++) {
-      if (partnerCnt[ids[i]][ids[j]] + opponentCnt[ids[i]][ids[j]] > 1) return true;
+      if (hist.partner(ids[i], ids[j]) + hist.opp(ids[i], ids[j]) > 1) return true;
     }
   }
   return false;
 }
 
-function createRoundElement(round) {
+function roundHtml(round) {
+  const hist = historyThrough(round.number);
   let courtsHtml = '';
   round.courts.forEach(([pA, pB], ci) => {
     const [a1, a2] = pA, [b1, b2] = pB;
-    const repeatWarn = matchHasRepeat(pA, pB)
+    const repeatWarn = matchHasRepeat(pA, pB, hist)
     ? `<div class="match-repeat-warn">⚠ ${fixedMode ? 'These pairs have' : 'Some players in this match have'} played ${fixedMode ? 'each other' : 'together or against each other'} before</div>`
     : '';
     const sc = (round.scores && round.scores[ci]) || [null, null];
@@ -985,11 +1190,15 @@ function createRoundElement(round) {
              data-round="${round.number}" data-court="${ci}" data-team="${team}" oninput="onScoreInput(this)">`;
     courtsHtml += `
       <div class="court-block">
-        <div class="court-label">Court ${ci + 1}</div>
+        <div class="court-head">
+          <div class="court-label">Court ${ci + 1}</div>
+          ${fixedMode ? '' : `<button class="swap-btn no-print" title="Change who partners whom (cycles through the 3 pairings)"
+                  onclick="swapPartners(${round.number}, ${ci})">&#8644; Swap partners</button>`}
+        </div>
         <div class="match-line">
-          ${chip(a1)} <span class="amp">&amp;</span> ${chip(a2)} ${badge(a1, a2)}
+          ${chip(a1)} <span class="amp">&amp;</span> ${chip(a2)} ${badge(a1, a2, hist)}
           <span class="vs">vs</span>
-          ${chip(b1)} <span class="amp">&amp;</span> ${chip(b2)} ${badge(b1, b2)}
+          ${chip(b1)} <span class="amp">&amp;</span> ${chip(b2)} ${badge(b1, b2, hist)}
         </div>
         ${repeatWarn}
         <div class="score-row">Score ${scoreInput(0)} <span>&ndash;</span> ${scoreInput(1)}</div>
@@ -998,11 +1207,18 @@ function createRoundElement(round) {
   const sitHtml = round.sitOuts.length
     ? `<div class="sit-out-bar"><strong>Sitting out:</strong> ${round.sitOuts.map(id => esc(players[id].name)).join(', ')}</div>`
     : '';
+  const isLatest = round.number === rounds[rounds.length - 1].number;
+  return `
+    <div class="round-header"><span>ROUND ${round.number}</span>${isLatest
+      ? '<button class="regen-btn no-print" title="Get a different line-up for this round" onclick="regenerateLatestRound()">&#8635; Regenerate</button>'
+      : ''}</div>
+    <div class="round-body">${courtsHtml}${sitHtml}</div>`;
+}
+
+function createRoundElement(round) {
   const div = document.createElement('div');
   div.className = 'round-card';
-  div.innerHTML = `
-    <div class="round-header">ROUND ${round.number}</div>
-    <div class="round-body">${courtsHtml}${sitHtml}</div>`;
+  div.innerHTML = roundHtml(round);
   return div;
 }
 
@@ -1056,11 +1272,6 @@ function renderLeaderboard() {
         </table>
       </div>
     </div>`;
-}
-
-function renderRound(round) {
-  const c = document.getElementById('rounds-container');
-  c.insertBefore(createRoundElement(round), c.firstChild);
 }
 
 function reRenderAllRounds() {
