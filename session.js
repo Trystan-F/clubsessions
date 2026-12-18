@@ -8,6 +8,7 @@ let rounds            = [];
 let requestedCourts   = 0;
 let lastRoundCourtMap = {};
 let fixedMode         = false;
+let skillMode         = false;   // optional skill levels (off by default)
 let pairs             = [];   // [idA, idB] per fixed pair; only used when fixedMode
 
 // ── Persistence ───────────────────────────────────────────────
@@ -20,10 +21,11 @@ function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       inSession: document.getElementById('session-view').style.display === 'block',
-      players, numCourts, requestedCourts, sitOutCnt, partnerCnt, opponentCnt, rounds, fixedMode, pairs,
+      players, numCourts, requestedCourts, sitOutCnt, partnerCnt, opponentCnt, rounds, fixedMode, pairs, skillMode,
       setup: {
         courts:  document.getElementById('court-count').value,
         fixed:   isFixedSetup(),
+        skills:  isSkillSetup(),
         players: getSetupRows()   // unfiltered so fixed-pair alignment survives a reload
       }
     }));
@@ -39,12 +41,15 @@ function restoreState() {
   try {
     document.getElementById('court-count').value = s.setup.courts;
     document.getElementById('fixed-mode').checked = !!s.setup.fixed;
+    document.getElementById('skill-mode').checked = !!s.setup.skills;
+    onSkillModeChange();
     onFixedModeChange();
-    s.setup.players.forEach(p => addPlayerRow(p.name, p.gender));
+    s.setup.players.forEach(p => addPlayerRow(p.name, p.gender, p.skill));
 
     if (s.inSession) {
       ({ players, numCourts, requestedCourts, sitOutCnt, partnerCnt, opponentCnt, rounds } = s);
       fixedMode = !!s.fixedMode;
+      skillMode = !!s.skillMode;
       pairs     = s.pairs || [];
       renderSessionStats();
       reRenderAllRounds();
@@ -69,7 +74,7 @@ function esc(s) {
 
 // ── Setup UI ──────────────────────────────────────────────────
 
-function addPlayerRow(name = '', gender = 'M') {
+function addPlayerRow(name = '', gender = 'M', skill = 2) {
   const list = document.getElementById('player-list');
   const div  = document.createElement('div');
   div.className = 'player-row';
@@ -77,9 +82,41 @@ function addPlayerRow(name = '', gender = 'M') {
     <input type="text" placeholder="Name" value="${esc(name)}" oninput="onPlayerChange()">
     <button class="gender-btn ${gender === 'M' ? 'male' : 'female'}"
             onclick="toggleGender(this)">${gender}</button>
+    ${skillBtnHtml(skill)}
     <button class="remove-btn" onclick="this.closest('.player-row').remove(); onPlayerChange()">✕</button>`;
   list.appendChild(div);
   onPlayerChange();
+}
+
+// ── Skill levels (optional) ───────────────────────────────────
+// 1 = Developing, 2 = Intermediate, 3 = Strong. Only used when the "Use skill levels" toggle is on.
+
+function isSkillSetup() {
+  return document.getElementById('skill-mode').checked;
+}
+
+function skillBtnHtml(skill) {
+  const v = [1, 2, 3].includes(+skill) ? +skill : 2;
+  return `<button class="skill-btn s${v}" title="Skill level (tap to change)" onclick="toggleSkill(this)">${v}</button>`;
+}
+
+function toggleSkill(btn) {
+  const v = (+btn.textContent.trim() % 3) + 1;
+  btn.textContent = v;
+  btn.className = 'skill-btn s' + v;
+  saveState();
+}
+
+function readSkill(row) {
+  const b = row.querySelector('.skill-btn');
+  return b ? +b.textContent.trim() : 2;
+}
+
+function onSkillModeChange() {
+  const on = isSkillSetup();
+  document.getElementById('player-list').classList.toggle('skills', on);
+  document.getElementById('skill-legend').style.display = on ? 'block' : 'none';
+  saveState();
 }
 
 function toggleGender(btn) {
@@ -92,7 +129,8 @@ function getSetupRows() {
   return Array.from(document.querySelectorAll('#player-list .player-row'))
     .map(r => ({
       name:   r.querySelector('input[type="text"]').value.trim(),
-      gender: r.querySelector('.gender-btn').textContent.trim()
+      gender: r.querySelector('.gender-btn').textContent.trim(),
+      skill:  readSkill(r)
     }));
 }
 
@@ -206,7 +244,8 @@ function startSession() {
   if (fixed && fs.incomplete) { errEl.textContent = 'Every pair needs two names.'; errEl.style.display = 'block'; return; }
   errEl.style.display = 'none';
 
-  players           = ps.map(p => ({ ...p, active: true }));
+  players           = ps.map(p => ({ ...p, active: true, skill: [1, 2, 3].includes(+p.skill) ? +p.skill : 2 }));
+  skillMode         = isSkillSetup();
   fixedMode         = fixed;
   pairs             = fixed ? fs.pairs : [];
   requestedCourts   = courtVal;
@@ -266,6 +305,7 @@ function resetSession() {
   document.getElementById('edit-players-panel').style.display  = 'none';
   players = []; rounds = []; sitOutCnt = []; partnerCnt = []; opponentCnt = [];
   fixedMode = false; pairs = [];
+  skillMode = isSkillSetup();
   lastRoundCourtMap = {};
   renderLeaderboard();
   saveState();
@@ -486,6 +526,7 @@ function buildEditPlayerList() {
       <input type="text" value="${esc(p.name)}" placeholder="Name">
       <button class="gender-btn ${p.gender === 'M' ? 'male' : 'female'}"
               onclick="toggleEditGender(this)">${p.gender}</button>
+      ${skillMode ? skillBtnHtml(p.skill) : ''}
       <button class="active-toggle ${inactive ? 'inactive' : ''}"
               onclick="toggleActiveStatus(this)">${inactive ? 'Left' : 'Active'}</button>`;
     list.appendChild(div);
@@ -511,6 +552,7 @@ function makeNewEditRow(pairKey) {
   div.innerHTML = `
     <input type="text" placeholder="Name">
     <button class="gender-btn male" onclick="toggleEditGender(this)">M</button>
+    ${skillMode ? skillBtnHtml(2) : ''}
     <button class="active-toggle" onclick="toggleActiveStatus(this)">Active</button>`;
   return div;
 }
@@ -556,12 +598,13 @@ function saveEditPlayers() {
     const isLeft    = row.querySelector('.active-toggle').classList.contains('inactive');
     if (newName) players[idx].name = newName;
     players[idx].gender = newGender;
+    if (skillMode) players[idx].skill = readSkill(row);
     players[idx].active = !isLeft;
   });
 
   // Add new players
-  const addPlayer = (name, gender) => {
-    players.push({ name, gender, active: true });
+  const addPlayer = (name, gender, skill = 2) => {
+    players.push({ name, gender, active: true, skill: [1, 2, 3].includes(+skill) ? +skill : 2 });
     sitOutCnt.push(0);
     partnerCnt.forEach(r => r.push(0));
     partnerCnt.push(new Array(players.length).fill(0));
@@ -571,7 +614,8 @@ function saveEditPlayers() {
   };
   const readRow = row => ({
     name:   row.querySelector('input[type="text"]').value.trim(),
-    gender: row.querySelector('.gender-btn').textContent.trim()
+    gender: row.querySelector('.gender-btn').textContent.trim(),
+    skill:  readSkill(row)
   });
   const newRows = Array.from(document.querySelectorAll('#edit-player-list .player-row[data-new]'));
 
@@ -581,12 +625,12 @@ function saveEditPlayers() {
     Object.values(groups).forEach(([r1, r2]) => {
       const a = readRow(r1), b = readRow(r2);
       if (!a.name || !b.name) return;
-      pairs.push([addPlayer(a.name, a.gender), addPlayer(b.name, b.gender)]);
+      pairs.push([addPlayer(a.name, a.gender, a.skill), addPlayer(b.name, b.gender, b.skill)]);
     });
   } else {
     newRows.forEach(row => {
-      const { name, gender } = readRow(row);
-      if (name) addPlayer(name, gender);
+      const { name, gender, skill } = readRow(row);
+      if (name) addPlayer(name, gender, skill);
     });
   }
 
@@ -624,6 +668,7 @@ const REPEAT_PARTNER_W = 1000000;
 const GENDER_W         = 1000;     // 3-1 split, or men's team vs women's team
 const SAME_SEX_W       = 250;      // MM v MM / WW v WW: fine, but mixed v mixed is preferred
 const LAST_CLUSTER_W   = 500;
+const SKILL_W          = 300;      // per squared point of team-strength gap, only when skill levels are on
 
 function splitRepeatScore(a, b, c, d) {
   const met = (x, y) => partnerCnt[x][y] + opponentCnt[x][y];
@@ -643,6 +688,21 @@ function lastCourtClusterScore(four) {
   return 0;
 }
 
+// Skill levels only matter when switched on and not everyone has the same level; otherwise this is 0 and
+// every score is exactly what it was without skill levels.
+function skillActive() {
+  if (!skillMode) return false;
+  const ids = getActiveIds();
+  return ids.some(i => skillOf(i) !== skillOf(ids[0]));
+}
+const skillOf = id => (players[id] && [1, 2, 3].includes(+players[id].skill) ? +players[id].skill : 2);
+
+// Lopsided teams: |(sA + sB) - (sC + sD)|. 0 when balanced, 1 light, 2 clear, 4 = two strong v two weak.
+function splitSkillScore(a, b, c, d) {
+  if (!skillActive()) return 0;
+  return SKILL_W * sq((skillOf(a) + skillOf(b)) - (skillOf(c) + skillOf(d)));
+}
+
 function splitGenderScore(a, b, c, d) {
   const teamAMixed = players[a].gender !== players[b].gender;
   const teamBMixed = players[c].gender !== players[d].gender;
@@ -656,7 +716,8 @@ function bestFoursomeSplit(four) {
   const options = [[[a, b], [c, d]], [[a, c], [b, d]], [[a, d], [b, c]]];
   let best = null, bestScore = Infinity;
   for (const [pA, pB] of options) {
-    const s = splitRepeatScore(pA[0], pA[1], pB[0], pB[1]) + splitGenderScore(pA[0], pA[1], pB[0], pB[1]);
+    const s = splitRepeatScore(pA[0], pA[1], pB[0], pB[1]) + splitGenderScore(pA[0], pA[1], pB[0], pB[1]) +
+              splitSkillScore(pA[0], pA[1], pB[0], pB[1]);
     if (s < bestScore) { bestScore = s; best = [pA, pB]; }
   }
   return { court: best, score: bestScore };
@@ -680,15 +741,16 @@ function foursomeScore(four) {
     const xm = x !== y, zm = z !== w;
     return xm && zm ? 0 : (!xm && !zm && x === z ? SAME_SEX_W : GENDER_W);
   };
-  const s1 = REPEAT_PARTNER_W * (pa[b] * pa[b] + pc[d] * pc[d]) + gender(ga, gb, gc, gd);   // ab | cd
-  const s2 = REPEAT_PARTNER_W * (pa[c] * pa[c] + pb[d] * pb[d]) + gender(ga, gc, gb, gd);   // ac | bd
-  const s3 = REPEAT_PARTNER_W * (pa[d] * pa[d] + pb[c] * pb[c]) + gender(ga, gd, gb, gc);   // ad | bc
+  const skill = (x, y, z, w) => skillActive() ? SKILL_W * sq((skillOf(x) + skillOf(y)) - (skillOf(z) + skillOf(w))) : 0;
+  const s1 = REPEAT_PARTNER_W * (pa[b] * pa[b] + pc[d] * pc[d]) + gender(ga, gb, gc, gd) + skill(a, b, c, d);   // ab | cd
+  const s2 = REPEAT_PARTNER_W * (pa[c] * pa[c] + pb[d] * pb[d]) + gender(ga, gc, gb, gd) + skill(a, c, b, d);   // ac | bd
+  const s3 = REPEAT_PARTNER_W * (pa[d] * pa[d] + pb[c] * pb[c]) + gender(ga, gd, gb, gc) + skill(a, d, b, c);   // ad | bc
   return meets + Math.min(s1, s2, s3) + lastCourtClusterScore(four);
 }
 
 function courtsScore(courts) {
   return courts.reduce((s, [[a, b], [c, d]]) =>
-    s + splitRepeatScore(a, b, c, d) + splitGenderScore(a, b, c, d), 0);
+    s + splitRepeatScore(a, b, c, d) + splitGenderScore(a, b, c, d) + splitSkillScore(a, b, c, d), 0);
 }
 
 function applyRoundCounts(sitIds, courtsArr) {
@@ -1075,6 +1137,53 @@ function planFixedRound(activePairs, courts, avoid = null) {
   };
 }
 
+// Fixed pairs with skill levels: pair strength = sum of its two players. Hill-climb by swapping whole pairs
+// between courts, or a playing pair with a sitting pair of the same sit-out tier (so sit-out fairness is kept),
+// as long as repeat meetings don't get worse and the strength gaps shrink. No-op when skill levels are off.
+function balanceFixedPairs(courtsArr, sitIds) {
+  if (!skillActive() || courtsArr.length === 0) return { courts: courtsArr, sitIds };
+  const key = pr => pr.join('-');
+  const courts = courtsArr.map(([a, b]) => [key(a), key(b)]);
+  const byKey = {};
+  courtsArr.flat().forEach(pr => { byKey[key(pr)] = pr; });
+  let bench = [];
+  for (let i = 0; i < sitIds.length; i += 2) { const pr = [sitIds[i], sitIds[i + 1]]; bench.push(key(pr)); byKey[key(pr)] = pr; }
+  const strength = k => skillOf(byKey[k][0]) + skillOf(byKey[k][1]);
+  const met = (x, y) => opponentCnt[byKey[x][0]][byKey[y][0]];
+  const cost = () => {
+    let rep = 0, sk = 0;
+    courts.forEach(([x, y]) => { rep += sq(met(x, y)); sk += SKILL_W * sq(strength(x) - strength(y)); });
+    return { rep, sk };
+  };
+  // same tier = same games played and same "sat last round" status, i.e. interchangeable for fairness
+  const playedOf = k => rounds.filter(r => r.courts.flat(2).includes(byKey[k][0])).length;
+  const lastSit = rounds.length ? new Set(rounds[rounds.length - 1].sitOuts) : new Set();
+  const tier = k => playedOf(k) * 2 + (lastSit.has(byKey[k][0]) ? 0 : 1);
+
+  for (let improved = true, guard = 0; improved && guard < 30; guard++) {
+    improved = false;
+    const slots = [];
+    courts.forEach((c, ci) => c.forEach((_, pi) => slots.push([ci, pi])));
+    const get = ([ci, pi]) => courts[ci][pi];
+    const set = ([ci, pi], v) => { courts[ci][pi] = v; };
+    const better = before => { const now = cost(); return now.rep < before.rep || (now.rep === before.rep && now.sk < before.sk); };
+    for (let i = 0; i < slots.length && !improved; i++) for (let j = i + 1; j < slots.length && !improved; j++) {
+      if (slots[i][0] === slots[j][0]) continue;
+      const before = cost(), a = get(slots[i]), b = get(slots[j]);
+      set(slots[i], b); set(slots[j], a);
+      if (better(before)) improved = true; else { set(slots[i], a); set(slots[j], b); }
+    }
+    for (let i = 0; i < slots.length && !improved; i++) for (let k = 0; k < bench.length && !improved; k++) {
+      const a = get(slots[i]);
+      if (tier(a) !== tier(bench[k])) continue;
+      const before = cost(), b = bench[k];
+      set(slots[i], b); bench[k] = a;
+      if (better(before)) improved = true; else { set(slots[i], a); bench[k] = b; }
+    }
+  }
+  return { courts: courts.map(([x, y]) => [byKey[x], byKey[y]]), sitIds: bench.flatMap(k => byKey[k]) };
+}
+
 function generateNextRound(avoid = null) {
   const effectiveCourts = getEffectiveCourts();
   let sitIds, courtsArr;
@@ -1084,6 +1193,7 @@ function generateNextRound(avoid = null) {
     const plan = planFixedRound(getActivePairs(), effectiveCourts, avoid);
     sitIds    = plan.sitPairs.flat();
     courtsArr = assignCourts(plan.courts);
+    if (skillActive()) ({ courts: courtsArr, sitIds } = balanceFixedPairs(courtsArr, sitIds));
   } else {
     const plan = planRound(effectiveCourts, avoid);
     sitIds    = plan.sitIds;
@@ -1138,11 +1248,83 @@ function swapPartners(roundNumber, ci) {
   saveState();
 }
 
+// ── Tap-to-swap players across courts / sit-outs ───────────────
+// Tap a player chip to select it, then tap another chip in the same round (another court, the same court, or
+// the sitting-out list) to swap the two. In fixed-pairs mode whole pairs are swapped instead.
+let swapSel = null;   // { round, id }
+
+function tapSwap(roundNumber, id) {
+  if (!swapSel || swapSel.round !== roundNumber) { swapSel = { round: roundNumber, id }; reRenderAllRounds(); return; }
+  if (swapSel.id === id) { swapSel = null; reRenderAllRounds(); return; }
+  const first = swapSel.id;
+  swapSel = null;
+  swapPlayersInRound(roundNumber, first, id);
+}
+
+function cancelSwapSelection() {
+  if (!swapSel) return;
+  swapSel = null;
+  reRenderAllRounds();
+}
+
+// Where a player is in a round: { court, team, pos } or { sit: index } (or null).
+function locateInRound(round, id) {
+  for (let ci = 0; ci < round.courts.length; ci++)
+    for (let t = 0; t < 2; t++) {
+      const pos = round.courts[ci][t].indexOf(id);
+      if (pos >= 0) return { court: ci, team: t, pos };
+    }
+  const si = round.sitOuts.indexOf(id);
+  return si >= 0 ? { sit: si } : null;
+}
+
+function swapPlayersInRound(roundNumber, a, b) {
+  const round = rounds.find(r => r.number === roundNumber);
+  if (!round || a === b) { reRenderAllRounds(); return false; }
+  const la = locateInRound(round, a), lb = locateInRound(round, b);
+  if (!la || !lb) { reRenderAllRounds(); return false; }
+
+  // fixed pairs: swap whole pairs, so both partners move together
+  let moves;
+  if (fixedMode) {
+    const pairOf = id => pairs.find(p => p.includes(id));
+    const pa = pairOf(a), pb = pairOf(b);
+    if (!pa || !pb || pa === pb) { reRenderAllRounds(); return false; }
+    moves = pa.map((id, k) => [id, pb[k]]);
+  } else {
+    moves = [[a, b]];
+  }
+
+  const affected = new Set();
+  moves.flat().forEach(id => { const l = locateInRound(round, id); if (l && l.court !== undefined) affected.add(l.court); });
+  const scored = [...affected].some(ci => hasScores(round, ci));
+  if (scored && !confirm('Swapping will clear the score of the affected match' + (affected.size > 1 ? 'es' : '') + '. Continue?')) {
+    reRenderAllRounds(); return false;
+  }
+
+  const put = (loc, id) => { if (loc.court !== undefined) round.courts[loc.court][loc.team][loc.pos] = id; else round.sitOuts[loc.sit] = id; };
+  moves.forEach(([x, y]) => {
+    const lx = locateInRound(round, x), ly = locateInRound(round, y);
+    put(lx, y); put(ly, x);
+  });
+  if (scored) affected.forEach(ci => { round.scores[ci] = [null, null]; });
+  rebuildHistory();
+  renderSessionStats();
+  reRenderAllRounds();
+  saveState();
+  return true;
+}
+
 // ── Render ────────────────────────────────────────────────────
 
-function chip(id) {
+// With roundNumber, the chip can be tapped to swap players (see tapSwap).
+function chip(id, roundNumber) {
   const p = players[id];
-  return `<span class="player-chip ${p.gender === 'M' ? 'm' : 'f'}">${esc(p.name)}</span>`;
+  const tag = skillMode ? `<sup class="skill-tag">${skillOf(id)}</sup>` : '';
+  if (roundNumber === undefined) return `<span class="player-chip ${p.gender === 'M' ? 'm' : 'f'}">${esc(p.name)}${tag}</span>`;
+  const sel = swapSel && swapSel.round === roundNumber && swapSel.id === id ? ' swap-selected' : '';
+  return `<span class="player-chip tappable ${p.gender === 'M' ? 'm' : 'f'}${sel}" role="button"
+        title="Tap, then tap another player in this round to swap them" onclick="tapSwap(${roundNumber}, ${id})">${esc(p.name)}${tag}</span>`;
 }
 
 // Meeting counts as they stood at the end of round `upTo`, so a round only warns about repeats that
@@ -1196,22 +1378,25 @@ function roundHtml(round) {
                   onclick="swapPartners(${round.number}, ${ci})">&#8644; Swap partners</button>`}
         </div>
         <div class="match-line">
-          ${chip(a1)} <span class="amp">&amp;</span> ${chip(a2)} ${badge(a1, a2, hist)}
+          ${chip(a1, round.number)} <span class="amp">&amp;</span> ${chip(a2, round.number)} ${badge(a1, a2, hist)}
           <span class="vs">vs</span>
-          ${chip(b1)} <span class="amp">&amp;</span> ${chip(b2)} ${badge(b1, b2, hist)}
+          ${chip(b1, round.number)} <span class="amp">&amp;</span> ${chip(b2, round.number)} ${badge(b1, b2, hist)}
         </div>
         ${repeatWarn}
         <div class="score-row">Score ${scoreInput(0)} <span>&ndash;</span> ${scoreInput(1)}</div>
       </div>`;
   });
   const sitHtml = round.sitOuts.length
-    ? `<div class="sit-out-bar"><strong>Sitting out:</strong> ${round.sitOuts.map(id => esc(players[id].name)).join(', ')}</div>`
+    ? `<div class="sit-out-bar"><strong>Sitting out:</strong> ${round.sitOuts.map(id => chip(id, round.number)).join(' ')}</div>`
     : '';
   const isLatest = round.number === rounds[rounds.length - 1].number;
   return `
     <div class="round-header"><span>ROUND ${round.number}</span>${isLatest
       ? '<button class="regen-btn no-print" title="Get a different line-up for this round" onclick="regenerateLatestRound()">&#8635; Regenerate</button>'
       : ''}</div>
+    ${swapSel && swapSel.round === round.number
+      ? `<div class="swap-hint no-print">Swapping <strong>${esc(players[swapSel.id].name)}</strong>${fixedMode ? ' (and their partner)' : ''} &ndash; tap another ${fixedMode ? 'pair' : 'player'} in this round, or tap them again to cancel.</div>`
+      : ''}
     <div class="round-body">${courtsHtml}${sitHtml}</div>`;
 }
 
@@ -1288,4 +1473,9 @@ function reRenderAllRounds() {
   if (getSetupRows().length === 0)
     for (let i = 0; i < cfg.defaultPlayers; i++) addPlayerRow();
   refreshHints();
+  // tapping anywhere that isn't a player chip cancels a pending swap selection
+  if (typeof document.addEventListener === 'function')
+    document.addEventListener('click', e => {
+      if (swapSel && !(e.target && e.target.closest && e.target.closest('.player-chip.tappable'))) cancelSwapSelection();
+    });
 })();

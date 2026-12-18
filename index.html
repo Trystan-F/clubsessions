@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Club Session Organiser</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .picker { max-width: 560px; margin: 0 auto; padding: 28px 16px; }
+    .picker-card {
+      display: flex; align-items: center; gap: 16px;
+      background: white; border-radius: 14px; padding: 22px 20px; margin-bottom: 14px;
+      box-shadow: 0 2px 12px rgba(0,0,0,0.07);
+      text-decoration: none; color: inherit;
+      border-left: 6px solid var(--card-accent);
+      transition: transform 0.12s, box-shadow 0.12s;
+    }
+    .picker-card:hover, .picker-card:focus-visible { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,0.12); outline: none; }
+    .picker-card .icon { font-size: 2.2rem; line-height: 1; }
+    .picker-card h2 { font-size: 1.2rem; color: var(--card-accent); margin-bottom: 3px; }
+    .picker-card p { font-size: 0.85rem; color: #666; }
+    .picker-card .arrow { margin-left: auto; font-size: 1.4rem; color: var(--card-accent); }
+    .picker-padel  { --card-accent: #1a52a8; }
+    .picker-tennis { --card-accent: #2d6a2d; }
+    .picker-note { text-align: center; font-size: 0.8rem; color: #777; margin-top: 18px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>🎾 Club Session Organiser</h1>
+  <p>Doubles rounds, sit-outs and leaderboards</p>
+</header>
+
+<main class="picker">
+  <a class="picker-card picker-padel" href="padel.html">
+    <span class="icon" aria-hidden="true">🎾</span>
+    <span><h2>Padel</h2><p>Padel club sessions, usually 3 courts</p></span>
+    <span class="arrow" aria-hidden="true">›</span>
+  </a>
+  <a class="picker-card picker-tennis" href="tennis.html">
+    <span class="icon" aria-hidden="true">🎾</span>
+    <span><h2>Tennis</h2><p>Tennis club sessions, usually 4 courts</p></span>
+    <span class="arrow" aria-hidden="true">›</span>
+  </a>
+  <p class="picker-note">Pick your sport to start a session.</p>
+</main>
+
+</body>
+</html>
